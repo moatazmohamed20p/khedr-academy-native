@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "أكاديمية خضر",
+    "slug": "khedr-academy",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "khedracademy",
+    "android": {
+      "package": "com.moatax.khedracademy",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#059669"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "اسمح لأكاديمية خضر باستخدام الكاميرا لمسح أكواد QR"
+        }
+      ],
+      [
+        "@react-native-google-signin/google-signin"
+      ]
+    ],
+    "extra": {
+      "base44AppId": "6b22b951e1bbd2019ef024f0",
+      "eas": {
+        "projectId": "fd4fcfad-6a86-4767-a9f7-66cf754c07c2"
+      }
+    }
+  }
+}
