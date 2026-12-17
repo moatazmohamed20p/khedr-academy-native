@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, FlatList, I18nManager, Linking, Modal, Pressable,
+  ActivityIndicator, Alert, FlatList, I18nManager, Image, Linking, Modal, Pressable,
   RefreshControl, ScrollView, StyleSheet, Text, TextInput, Vibration, View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import QRCode from 'react-native-qrcode-svg';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as MediaLibrary from 'expo-media-library';
+import { captureRef } from 'react-native-view-shot';
 import { auth, entity, loadToken, money, num, statusLabel, whatsappLink, absenceMessage } from './api';
 
 I18nManager.allowRTL(true);
@@ -20,7 +25,43 @@ const TABS = [
   ['reports', 'التقارير'], ['notifications', 'الإشعارات'], ['settings', 'الإعدادات'],
 ] as const;
 
+// أكواد الطلاب: KH-001, KH-002, ... والترقيم يبدأ من 001 لكل مجموعة لوحدها
+const KH_CODE_RE = /^KH-(\d{3,})$/;
+const formatStudentCode = (n: number) => `KH-${String(n).padStart(3, '0')}`;
+const khNumber = (code: any) => { const m = KH_CODE_RE.exec(String(code || '').trim()); return m ? Number(m[1]) : null; };
+// طالب قديم من غير كود KH: يتعرض له كود مشتق بترتيبه جوه مجموعته (من غير تكرار مع أكواد محفوظة)
+function withStudentCodes(students: any[]) {
+  const ordered = [...students].sort((a, b) =>
+    String(a.created_date || a.created_at || '').localeCompare(String(b.created_date || b.created_at || '')) ||
+    String(a.id).localeCompare(String(b.id)));
+  const used: Record<string, Set<number>> = {};
+  ordered.forEach((st) => { const n = khNumber(st.student_code); if (n) (used[st.group_id || ''] ||= new Set()).add(n); });
+  const assigned = new Map<string, string>();
+  ordered.forEach((st) => {
+    if (khNumber(st.student_code)) { assigned.set(st.id, String(st.student_code).trim()); return; }
+    const set = (used[st.group_id || ''] ||= new Set());
+    let n = 1; while (set.has(n)) n++;
+    set.add(n); assigned.set(st.id, formatStudentCode(n));
+  });
+  return students.map((st) => ({ ...st, student_code: assigned.get(st.id) }));
+}
+// الكود الجاي لطالب جديد: بعد أكبر رقم موجود في مجموعته (كل مجموعة تبدأ KH-001)
+function nextStudentCode(students: any[], groupId: any) {
+  const nums = withStudentCodes(students).filter((st) => (st.group_id || '') === (groupId || ''))
+    .map((st) => khNumber(st.student_code) || 0);
+  return formatStudentCode((nums.length ? Math.max(...nums) : 0) + 1);
+}
+
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="dark" backgroundColor={BG} translucent={false} />
+      <AppInner />
+    </SafeAreaProvider>
+  );
+}
+
+function AppInner() {
   const [user, setUser] = useState<any>(null);
   const [boot, setBoot] = useState(true);
   const [tab, setTab] = useState<string>('dashboard');
@@ -31,7 +72,7 @@ export default function App() {
     const [students, groups, sessions, attendance, exams, results, payments, notifications] =
       await Promise.all([Student.list(), Group.list(), Session.list(), Attendance.list(),
         Exam.list(), ExamResult.list(), Payment.list(), Notification.list()]);
-    setData({ students, groups, sessions, attendance, exams, results, payments, notifications });
+    setData({ students: withStudentCodes(students), groups, sessions, attendance, exams, results, payments, notifications });
   }, []);
 
   useEffect(() => {
@@ -52,10 +93,13 @@ export default function App() {
   const props = { data, reload, isAdmin, user, go: setTab };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: BG }}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: BG }}>
       <View style={s.topbar}>
-        <Text style={s.brand}>أكاديمية خضر</Text>
-        <Text style={s.brandSub}>Khedr Academy</Text>
+        <Image source={require('./assets/logo.png')} style={s.logoSmall} resizeMode="contain" />
+        <View>
+          <Text style={s.brand}>أكاديمية خضر</Text>
+          <Text style={s.brandSub}>Khedr Academy</Text>
+        </View>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.tabs} contentContainerStyle={{ paddingHorizontal: 8, gap: 6 }}>
         {TABS.map(([k, label]) => (
@@ -99,20 +143,20 @@ function Login({ onDone }: any) {
     } catch (e: any) { Alert.alert('تسجيل الدخول', e.message || 'بيانات الدخول غير صحيحة'); }
     finally { setBusy(false); }
   };
-  const google = async () => {
-    try {
-      const { GoogleSignin } = require('@react-native-google-signin/google-signin');
-      GoogleSignin.configure({ webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID });
-      await GoogleSignin.hasPlayServices();
-      const info = await GoogleSignin.signIn();
-      Alert.alert('تسجيل الدخول بجوجل', `تم اختيار الحساب ${info?.data?.user?.email || ''} — ربطه بحساب Base44 يحتاج إعداد OAuth الخاص بالأكاديمية.`);
-    } catch (e: any) {
-      Alert.alert('تسجيل الدخول بجوجل', 'اختيار حساب جوجل الأصلي يحتاج إنشاء Android OAuth Client خاص بأكاديمية خضر أولاً.');
+  const forgot = async () => {
+    if (!email.trim() || !email.includes('@')) {
+      Alert.alert('نسيت كلمة المرور؟', 'اكتب بريدك الإلكتروني أولاً ثم اضغط «نسيت كلمة المرور؟»');
+      return;
     }
+    try {
+      await auth.resetPassword(email.trim());
+      Alert.alert('نسيت كلمة المرور؟', 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    } catch (e: any) { Alert.alert('نسيت كلمة المرور؟', e.message || 'تعذر إرسال رابط إعادة التعيين'); }
   };
   return (
-    <SafeAreaView style={[s.center, { backgroundColor: BG, padding: 24 }]}>
+    <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[s.center, { backgroundColor: BG, padding: 24 }]}>
       <View style={s.loginCard}>
+        <Image source={require('./assets/logo.png')} style={s.logo} resizeMode="contain" />
         <Text style={s.loginTitle}>أكاديمية خضر</Text>
         <Text style={s.muted}>نظام إدارة أكاديمية خضر لتدريس الأحياء للصف الثالث الثانوي</Text>
         <Text style={[s.h2, { marginTop: 20 }]}>تسجيل الدخول</Text>
@@ -120,7 +164,7 @@ function Login({ onDone }: any) {
         <Field label="كلمة المرور" value={password} onChange={setPassword} secure={!showPass} />
         <Pressable onPress={() => setShowPass(!showPass)}><Text style={s.link}>{showPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}</Text></Pressable>
         <Btn title={busy ? 'جارٍ الدخول…' : 'دخول'} onPress={submit} disabled={busy} />
-        <Btn title="دخول الإدارة (المعلم) بجوجل" onPress={google} outline />
+        <Pressable onPress={forgot}><Text style={[s.link, { textAlign: 'center', marginTop: 14 }]}>نسيت كلمة المرور؟</Text></Pressable>
       </View>
     </SafeAreaView>
   );
@@ -171,10 +215,70 @@ function Dashboard({ data, go }: any) {
   );
 }
 
+
+// حفظ/مشاركة صورة بطاقة باركود طالب واحد
+async function saveBarcodeCardImage(ref: any, student: any) {
+  const uri = await captureRef(ref, { format: 'png', quality: 1 });
+  const perm = await MediaLibrary.requestPermissionsAsync();
+  if (perm.granted) {
+    await MediaLibrary.saveToLibraryAsync(uri);
+    Alert.alert('باركود الطالب', `تم حفظ صورة باركود «${student.full_name}» في معرض الصور.`);
+  } else if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: `باركود ${student.full_name}` });
+  } else {
+    Alert.alert('باركود الطالب', 'تعذر حفظ الصورة، امنح التطبيق إذن الوصول إلى المعرض.');
+  }
+}
+
+// بطاقة باركود طالب واحد (اللي بتتنزل كصورة): QR + الاسم + الكود تحته
+function StudentBarcodeCard({ student, cardRef, qrSize = 200 }: any) {
+  return (
+    <View ref={cardRef} collapsable={false} style={s.studentBarcodeCard}>
+      <Image source={require('./assets/logo.png')} style={s.studentBarcodeLogo} resizeMode="contain" />
+      <Text style={s.studentBarcodeAcademy}>أكاديمية خضر</Text>
+      <QRCode value={String(student.student_code)} size={qrSize} />
+      <Text style={s.studentBarcodeName}>{student.full_name}</Text>
+      <Text style={s.studentBarcodeCode}>{student.student_code}</Text>
+    </View>
+  );
+}
+
+// زر تنزيل صغير جنب باركود كل طالب
+function BarcodeDownloadBtn({ busy, onPress, label = 'تنزيل' }: any) {
+  return (
+    <Pressable onPress={onPress} disabled={busy} style={[s.barcodeDlBtn, busy && { opacity: 0.5 }]}>
+      <Text style={s.barcodeDlText}>{busy ? '…' : `⬇ ${label}`}</Text>
+    </Pressable>
+  );
+}
+
 function Students({ data, reload, isAdmin }: any) {
   const [q, setQ] = useState('');
   const [form, setForm] = useState<any>(null);
   const [profile, setProfile] = useState<any>(null);
+  const [barcodes, setBarcodes] = useState(false);
+  const [dlStudent, setDlStudent] = useState<any>(null);
+  const [dlBusyId, setDlBusyId] = useState('');
+  const dlCardRef = useRef<any>(null);
+  const profileCardRef = useRef<any>(null);
+  // تنزيل باركود طالب واحد كصورة من القائمة
+  const downloadStudentBarcode = async (st: any) => {
+    setDlBusyId(st.id);
+    try {
+      setDlStudent({ st, nonce: Date.now() });
+      await new Promise((r) => setTimeout(r, 450));
+      await saveBarcodeCardImage(dlCardRef, st);
+    } catch (e: any) { Alert.alert('باركود الطالب', e?.message || 'حدث خطأ، حاول مرة أخرى'); }
+    finally { setDlBusyId(''); setDlStudent(null); }
+  };
+  // تنزيل باركود الطالب من ملفه (بيصور البطاقة الظاهرة نفسها)
+  const downloadProfileBarcode = async () => {
+    if (!profile) return;
+    setDlBusyId(profile.id);
+    try { await saveBarcodeCardImage(profileCardRef, profile); }
+    catch (e: any) { Alert.alert('باركود الطالب', e?.message || 'حدث خطأ، حاول مرة أخرى'); }
+    finally { setDlBusyId(''); }
+  };
   const groupName = (id: string) => data.groups.find((g: any) => g.id === id)?.name || '—';
   const list = data.students.filter((x: any) =>
     [x.full_name, x.student_code, x.student_phone, x.parent_phone].filter(Boolean)
@@ -183,32 +287,54 @@ function Students({ data, reload, isAdmin }: any) {
     const fee = Number(v.monthly_fee || 0), paid = Number(v.amount_paid || 0);
     const body = { ...v, monthly_fee: fee, amount_paid: paid, remaining_amount: Math.max(fee - paid, 0),
       subscription_status: paid >= fee && fee > 0 ? 'paid' : paid > 0 ? 'partially_paid' : 'unpaid' };
-    if (v.id) await Student.update(v.id, body);
-    else await Student.create({ ...body, student_code: `KH-${Date.now().toString().slice(-6)}` });
+    if (v.id) {
+      const orig = data.students.find((x: any) => x.id === v.id);
+      // لو الطالب اتنقل لمجموعة تانية ياخد الكود الجاي في مجموعته الجديدة
+      if (orig && (orig.group_id || '') !== (v.group_id || ''))
+        body.student_code = nextStudentCode(data.students.filter((x: any) => x.id !== v.id), v.group_id);
+      await Student.update(v.id, body);
+    } else await Student.create({ ...body, student_code: nextStudentCode(data.students, v.group_id) });
     setForm(null); await reload();
   };
   return (
     <View>
       <Header title="الطلاب" sub={`${num(data.students.length)} طالب مسجل`} />
       <Btn title="طالب جديد" onPress={() => setForm({})} />
+      <Btn title="تصدير باركودات الطلاب للطباعة" outline onPress={() => setBarcodes(true)} />
       <TextInput style={s.input} placeholder="ابحث بالاسم أو الكود أو رقم الهاتف…" value={q} onChangeText={setQ} />
       {list.length === 0 && <Empty text="لا يوجد طلاب مطابقون" />}
       {list.map((x: any) => (
         <Pressable key={x.id} style={s.card} onPress={() => setProfile(x)}>
-          <View style={s.rowBetween}><Text style={s.cardTitle}>{x.full_name}</Text><Badge text={statusLabel(x.subscription_status)} /></View>
-          <Text style={s.muted}>{x.student_code} — {groupName(x.group_id)}</Text>
-          <Text style={s.muted}>الرسوم {money(x.monthly_fee)} · المدفوع {money(x.amount_paid)} · المتبقي {money(x.remaining_amount)}</Text>
+          <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
+            <View style={{ flex: 1 }}>
+              <View style={s.rowBetween}><Text style={s.cardTitle}>{x.full_name}</Text><Badge text={statusLabel(x.subscription_status)} /></View>
+              <Text style={s.muted}>{x.student_code} — {groupName(x.group_id)}</Text>
+              <Text style={s.muted}>الرسوم {money(x.monthly_fee)} · المدفوع {money(x.amount_paid)} · المتبقي {money(x.remaining_amount)}</Text>
+            </View>
+            <View style={{ alignItems: 'center', gap: 6 }}>
+              <QRCode value={String(x.student_code)} size={52} />
+              <BarcodeDownloadBtn busy={dlBusyId === x.id} onPress={() => downloadStudentBarcode(x)} />
+            </View>
+          </View>
         </Pressable>
       ))}
+      {/* بطاقة مخفية لتصوير باركود طالب واحد عند التنزيل من القائمة */}
+      {dlStudent && (
+        <View style={{ position: 'absolute', left: -9999, top: 0 }} pointerEvents="none">
+          <StudentBarcodeCard key={dlStudent.nonce} student={dlStudent.st} cardRef={dlCardRef} />
+        </View>
+      )}
       <StudentFormModal value={form} groups={data.groups} onClose={() => setForm(null)} onSave={save} />
+      {barcodes && <BarcodesModal students={data.students} onClose={() => setBarcodes(false)} />}
       <Modal visible={!!profile} animationType="slide" onRequestClose={() => setProfile(null)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: BG, padding: 16 }}>
           <ScrollView>
             {profile && <>
               <Text style={s.h1}>{profile.full_name}</Text>
               <Text style={s.muted}>{profile.student_code} — {groupName(profile.group_id)}</Text>
-              <View style={{ alignItems: 'center', marginVertical: 16 }}>
-                <QRCode value={String(profile.student_code || profile.id)} size={180} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginVertical: 16 }}>
+                <StudentBarcodeCard student={profile} cardRef={profileCardRef} qrSize={180} />
+                <BarcodeDownloadBtn label="تنزيل كصورة" busy={dlBusyId === profile.id} onPress={downloadProfileBarcode} />
               </View>
               <Text style={s.muted}>هاتف الطالب: {profile.student_phone || '—'}</Text>
               <Text style={s.muted}>هاتف ولي الأمر: {profile.parent_phone || '—'}</Text>
@@ -227,6 +353,144 @@ function Students({ data, reload, isAdmin }: any) {
         </SafeAreaView>
       </Modal>
     </View>
+  );
+}
+
+const BARCODES_PER_PAGE = 80; // 8 أعمدة × 10 صفوف في صفحة A4
+const esc = (t: any) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
+function BarcodesModal({ students, onClose }: any) {
+  const [page, setPage] = useState(0);
+  const [busy, setBusy] = useState('');
+  const qrRefs = useRef<any>({});
+  const previewRef = useRef<any>(null);
+  const [dlStudent, setDlStudent] = useState<any>(null);
+  const [dlBusyId, setDlBusyId] = useState('');
+  const dlCardRef = useRef<any>(null);
+  // تنزيل باركود طالب واحد كصورة من شبكة الباركودات
+  const downloadOne = async (st: any) => {
+    setDlBusyId(st.id);
+    try {
+      setDlStudent({ st, nonce: Date.now() });
+      await new Promise((r) => setTimeout(r, 450));
+      await saveBarcodeCardImage(dlCardRef, st);
+    } catch (e: any) { Alert.alert('باركود الطالب', e?.message || 'حدث خطأ، حاول مرة أخرى'); }
+    finally { setDlBusyId(''); setDlStudent(null); }
+  };
+  const pages: any[][] = [];
+  for (let i = 0; i < students.length; i += BARCODES_PER_PAGE) pages.push(students.slice(i, i + BARCODES_PER_PAGE));
+  if (!pages.length) pages.push([]);
+  const current = pages[Math.min(page, pages.length - 1)];
+
+  const qrDataUrl = (id: string) => new Promise<string>((resolve) => {
+    const ref = qrRefs.current[id];
+    if (!ref?.toDataURL) return resolve('');
+    ref.toDataURL((data: string) => resolve(`data:image/png;base64,${data}`));
+  });
+
+  const buildHtml = async () => {
+    const imgs: any = {};
+    for (const st of students) imgs[st.id] = await qrDataUrl(st.id);
+    const pageHtml = pages.map((chunk) => `
+      <div class="page">
+        <div class="head">أكاديمية خضر — باركودات الطلاب</div>
+        <div class="grid">
+          ${chunk.map((st: any) => `
+            <div class="cell">
+              <img src="${imgs[st.id]}" />
+              <div class="name">${esc(st.full_name)}</div>
+              <div class="code">${esc(st.student_code)}</div>
+            </div>`).join('')}
+        </div>
+      </div>`).join('');
+    return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8" />
+      <style>
+        @page { size: A4; margin: 10mm; }
+        body { font-family: sans-serif; margin: 0; }
+        .page { page-break-after: always; }
+        .page:last-child { page-break-after: auto; }
+        .head { text-align: center; font-weight: bold; color: #065f46; font-size: 14pt; margin-bottom: 4mm; }
+        .grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2mm; }
+        .cell { border: 0.4mm dashed #9ca3af; border-radius: 2mm; padding: 1.5mm; text-align: center; }
+        .cell img { width: 17mm; height: 17mm; }
+        .name { font-size: 8pt; font-weight: bold; margin-top: 1mm; }
+        .code { font-size: 9pt; font-family: monospace; direction: ltr; }
+      </style></head><body>${pageHtml}</body></html>`;
+  };
+
+  const run = async (kind: string, fn: () => Promise<void>) => {
+    if (!students.length) { Alert.alert('باركودات الطلاب', 'لا يوجد طلاب لتصدير باركوداتهم بعد.'); return; }
+    setBusy(kind);
+    try { await fn(); }
+    catch (e: any) { Alert.alert('باركودات الطلاب', e?.message || 'حدث خطأ، حاول مرة أخرى'); }
+    finally { setBusy(''); }
+  };
+  const doPrint = () => run('print', async () => { await Print.printAsync({ html: await buildHtml() }); });
+  const doPdf = () => run('pdf', async () => {
+    const { uri } = await Print.printToFileAsync({ html: await buildHtml() });
+    if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: 'باركودات الطلاب PDF' });
+    else Alert.alert('باركودات الطلاب', `تم إنشاء ملف PDF: ${uri}`);
+  });
+  const doImage = () => run('image', async () => {
+    const uri = await captureRef(previewRef, { format: 'png', quality: 1 });
+    const perm = await MediaLibrary.requestPermissionsAsync();
+    if (perm.granted) {
+      await MediaLibrary.saveToLibraryAsync(uri);
+      Alert.alert('باركودات الطلاب', 'تم حفظ صورة الصفحة في معرض الصور.');
+    } else if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(uri, { mimeType: 'image/png', dialogTitle: 'باركودات الطلاب صورة' });
+    }
+  });
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={{ flex: 1, backgroundColor: BG, padding: 16 }}>
+        <ScrollView>
+          <Text style={s.h1}>باركودات الطلاب</Text>
+          <Text style={s.muted}>{num(students.length)} طالب · {num(BARCODES_PER_PAGE)} باركود في كل صفحة A4 (8×10) · الكود مكتوب تحت كل باركود</Text>
+          {pages.length > 1 && (
+            <View style={s.rowWrap}>
+              {pages.map((_, i) => (
+                <Pressable key={i} style={[s.chip, page === i && s.chipActive]} onPress={() => setPage(i)}>
+                  <Text style={page === i ? { color: '#fff' } : {}}>صفحة {num(i + 1)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+          <View ref={previewRef} collapsable={false} style={s.barcodePage}>
+            <Text style={s.barcodeHead}>أكاديمية خضر — باركودات الطلاب</Text>
+            {current.length === 0 && <Empty text="لا يوجد طلاب بعد" />}
+            <View style={s.barcodeGrid}>
+              {current.map((st: any) => (
+                <View key={st.id} style={s.barcodeCell}>
+                  <QRCode value={String(st.student_code)} size={34} />
+                  <Text style={s.barcodeName} numberOfLines={1}>{st.full_name}</Text>
+                  <Text style={s.barcodeCode}>{st.student_code}</Text>
+                  <BarcodeDownloadBtn busy={dlBusyId === st.id} onPress={() => downloadOne(st)} />
+                </View>
+              ))}
+            </View>
+          </View>
+          <Btn title={busy === 'print' ? 'جارٍ تجهيز الطباعة…' : 'طباعة'} onPress={doPrint} disabled={!!busy} />
+          <Btn title={busy === 'pdf' ? 'جارٍ إنشاء PDF…' : 'تنزيل PDF'} outline onPress={doPdf} disabled={!!busy} />
+          <Btn title={busy === 'image' ? 'جارٍ حفظ الصورة…' : 'تنزيل صورة'} outline onPress={doImage} disabled={!!busy} />
+          <Btn title="إغلاق" outline onPress={onClose} />
+          {/* بطاقة مخفية لتصوير باركود طالب واحد عند التنزيل */}
+          {dlStudent && (
+            <View style={{ position: 'absolute', left: -9999, top: 0 }} pointerEvents="none">
+              <StudentBarcodeCard key={dlStudent.nonce} student={dlStudent.st} cardRef={dlCardRef} />
+            </View>
+          )}
+          {/* نسخ QR كبيرة مخفية لتوليد صور الطباعة/PDF بجودة عالية */}
+          <View style={{ position: 'absolute', left: -9999, top: 0, opacity: 0 }} pointerEvents="none">
+            {students.map((st: any) => (
+              <QRCode key={st.id} value={String(st.student_code)} size={220}
+                getRef={(ref: any) => { qrRefs.current[st.id] = ref; }} />
+            ))}
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
   );
 }
 
@@ -379,7 +643,9 @@ function Scanner({ session, data, user, reload, onClose }: any) {
     if (busy.current) return;
     busy.current = true;
     try {
-      const student = data.students.find((x: any) => String(x.student_code) === code.trim());
+      // الكود بيتكرر بين المجموعات (كل مجموعة تبدأ KH-001) فالمطابقة جوه مجموعة الجلسة الأول
+      const student = data.students.find((x: any) => String(x.student_code) === code.trim() && (x.group_id || '') === (session.group_id || ''))
+        || data.students.find((x: any) => String(x.student_code) === code.trim());
       if (!student) { Vibration.vibrate(300); setBanner({ ok: false, title: 'طالب غير معروف', text: `الكود ${code} غير مسجل` }); return; }
       const existing = data.attendance.some((a: any) => a.session_id === session.id && a.student_id === student.id);
       if (existing) { Vibration.vibrate(300); setBanner({ ok: false, title: student.full_name, text: 'تم تسجيل حضور الطالب بالفعل.' }); return; }
@@ -740,7 +1006,7 @@ function FormModal({ visible, title, initial, fields, onClose, onSave }: any) {
 
 const s = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  topbar: { backgroundColor: '#fff', paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#e5e7eb' },
+  topbar: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#e5e7eb' },
   brand: { fontSize: 20, fontWeight: 'bold', color: DARK },
   brandSub: { color: '#6b7280', fontSize: 12 },
   tabs: { backgroundColor: '#fff', maxHeight: 52, borderBottomWidth: 1, borderBottomColor: '#e5e7eb' },
@@ -769,6 +1035,21 @@ const s = StyleSheet.create({
   badge: { backgroundColor: '#d1fae5', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
   listRow: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 12, padding: 12, marginBottom: 8 },
   loginCard: { backgroundColor: '#fff', borderRadius: 20, borderWidth: 1, borderColor: '#e5e7eb', padding: 22, width: '100%', maxWidth: 420 },
+  logo: { width: 96, height: 96, alignSelf: 'center', borderRadius: 24, marginBottom: 8 },
+  logoSmall: { width: 44, height: 44, borderRadius: 12 },
   loginTitle: { fontSize: 28, fontWeight: 'bold', color: DARK, textAlign: 'center' },
   banner: { position: 'absolute', bottom: 70, left: 16, right: 16, borderRadius: 16, padding: 14 },
+  barcodePage: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 16, padding: 10, marginVertical: 12 },
+  barcodeHead: { textAlign: 'center', fontWeight: 'bold', color: DARK, fontSize: 15, marginBottom: 8 },
+  barcodeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  barcodeCell: { width: '11.8%', borderWidth: 1, borderStyle: 'dashed', borderColor: '#9ca3af', borderRadius: 6, paddingVertical: 3, alignItems: 'center' },
+  barcodeName: { fontSize: 7, fontWeight: 'bold', marginTop: 2 },
+  barcodeCode: { fontSize: 7, color: '#374151' },
+  studentBarcodeCard: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#d1fae5', borderRadius: 16, padding: 18, alignItems: 'center', alignSelf: 'center' },
+  studentBarcodeLogo: { width: 52, height: 52, borderRadius: 12, marginBottom: 4 },
+  studentBarcodeAcademy: { fontWeight: 'bold', color: DARK, fontSize: 16, marginBottom: 10 },
+  studentBarcodeName: { fontWeight: 'bold', color: '#111827', fontSize: 17, marginTop: 10, textAlign: 'center' },
+  studentBarcodeCode: { color: '#374151', fontSize: 15, fontFamily: 'monospace', marginTop: 2 },
+  barcodeDlBtn: { backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: GREEN, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, marginTop: 4 },
+  barcodeDlText: { color: DARK, fontWeight: 'bold', fontSize: 11 },
 });

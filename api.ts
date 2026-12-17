@@ -30,6 +30,9 @@ export const auth = {
     }
     return d;
   },
+  async resetPassword(email: string) {
+    return req('/auth/reset-password-request', { method: 'POST', body: { email } });
+  },
   async me() { return req('/auth/me'); },
   async logout() { token = null; await AsyncStorage.removeItem('b44_token'); },
 };

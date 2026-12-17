@@ -2,7 +2,7 @@
   "expo": {
     "name": "أكاديمية خضر",
     "slug": "khedr-academy",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "khedracademy",
@@ -25,7 +25,11 @@
         }
       ],
       [
-        "@react-native-google-signin/google-signin"
+        "expo-media-library",
+        {
+          "photosPermission": "اسمح لأكاديمية خضر بحفظ صورة باركودات الطلاب في المعرض",
+          "savePhotosPermission": "اسمح لأكاديمية خضر بحفظ صورة باركودات الطلاب في المعرض"
+        }
       ]
     ],
     "extra": {
