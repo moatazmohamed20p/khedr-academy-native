@@ -531,10 +531,13 @@ function Groups({ data, reload, isAdmin }: any) {
   const [form, setForm] = useState<any>(null);
   const count = (id: string) => data.students.filter((x: any) => x.group_id === id).length;
   const save = async (v: any) => {
-    const body = { name: v.name, days: v.days, time: v.time, monthly_fee: Number(v.monthly_fee || 0),
-      max_students: Number(v.max_students || 0), notes: v.notes };
-    if (v.id) await Group.update(v.id, body); else await Group.create(body);
-    setForm(null); await reload();
+    if (!String(v.name || '').trim()) { Alert.alert('المجموعات', 'اكتب اسم المجموعة أولاً'); return; }
+    try {
+      const body = { name: v.name, days: v.days, time: v.time, monthly_fee: Number(v.monthly_fee || 0),
+        max_students: Number(v.max_students || 0), notes: v.notes };
+      if (v.id) await Group.update(v.id, body); else await Group.create(body);
+      setForm(null); await reload();
+    } catch (e: any) { Alert.alert('المجموعات', e.message || 'تعذر حفظ المجموعة'); }
   };
   return (
     <View>
@@ -554,7 +557,7 @@ function Groups({ data, reload, isAdmin }: any) {
         </View>
       ))}
       <FormModal visible={!!form} title={form?.id ? 'تعديل مجموعة' : 'مجموعة جديدة'} initial={form}
-        fields={[['name', 'اسم المجموعة'], ['days', 'أيام الحصص'], ['time', 'وقت الحصة'],
+        fields={[['name', 'اسم المجموعة'], ['days', 'أيام الحصص', 'days'], ['time', 'وقت الحصة', 'time'],
           ['monthly_fee', 'الاشتراك الشهري', 'numeric'], ['max_students', 'الحد الأقصى للطلاب', 'numeric'], ['notes', 'ملاحظات']]}
         onClose={() => setForm(null)} onSave={save} />
     </View>
@@ -572,9 +575,14 @@ function AttendancePage({ data, reload, isAdmin, user }: any) {
              absent: rows.filter((a: any) => a.status === 'absent').length };
   };
   const save = async (v: any) => {
-    await Session.create({ name: v.name, group_id: v.group_id, session_date: v.session_date || new Date().toISOString().slice(0, 10),
-      date: v.session_date || new Date().toISOString().slice(0, 10), start_time: v.start_time, end_time: v.end_time, status: 'open' });
-    setForm(null); await reload();
+    if (!v.group_id) { Alert.alert('جلسة جديدة', 'اختر المجموعة أولاً'); return; }
+    const date = v.session_date || new Date().toISOString().slice(0, 10);
+    try {
+      await Session.create({ name: String(v.name || '').trim() || `حصة ${groupName(v.group_id)} — ${date}`,
+        group_id: v.group_id, session_date: date, date,
+        start_time: v.start_time || '16:00', end_time: v.end_time || '18:00', status: 'open' });
+      setForm(null); await reload();
+    } catch (e: any) { Alert.alert('جلسة جديدة', e.message || 'تعذر إنشاء الجلسة'); }
   };
   if (scanSession) return <Scanner session={scanSession} data={data} user={user} reload={reload} onClose={() => setScanSession(null)} />;
   if (detail) return <SessionDetail session={detail} data={data} reload={reload} isAdmin={isAdmin}
@@ -606,7 +614,7 @@ function AttendancePage({ data, reload, isAdmin, user }: any) {
 
 function SessionFormModal({ value, groups, onClose, onSave }: any) {
   const [v, setV] = useState<any>({});
-  useEffect(() => { if (value) setV({ session_date: new Date().toISOString().slice(0, 10), ...value }); }, [value]);
+   useEffect(() => { if (value) setV({ session_date: new Date().toISOString().slice(0, 10), start_time: '16:00', end_time: '18:00', group_id: groups[0]?.id, ...value }); }, [value]);
   if (!value) return null;
   const set = (k: string, val: any) => setV((p: any) => ({ ...p, [k]: val }));
   return (
@@ -623,9 +631,9 @@ function SessionFormModal({ value, groups, onClose, onSave }: any) {
               </Pressable>
             ))}
           </View>
-          <Field label="تاريخ الجلسة" value={v.session_date} onChange={(t: string) => set('session_date', t)} />
-          <Field label="وقت البدء" value={v.start_time} onChange={(t: string) => set('start_time', t)} />
-          <Field label="وقت الانتهاء" value={v.end_time} onChange={(t: string) => set('end_time', t)} />
+          <DateField label="تاريخ الجلسة" value={v.session_date} onChange={(t: string) => set('session_date', t)} />
+          <TimeField label="وقت البدء" value={v.start_time} onChange={(t: string) => set('start_time', t)} />
+          <TimeField label="وقت الانتهاء" value={v.end_time} onChange={(t: string) => set('end_time', t)} />
           <Btn title="حفظ" onPress={() => onSave(v)} />
           <Btn title="إلغاء" outline onPress={onClose} />
         </ScrollView>
@@ -983,6 +991,77 @@ function Field({ label, value, onChange, secure, keyboard }: any) {
     </View>
   );
 }
+
+const WEEKDAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
+function PickerShell({ label, display, children }: any) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ marginBottom: 10 }}>
+      <Text style={s.label}>{label}</Text>
+      <Pressable style={[s.input, { marginBottom: 0, justifyContent: 'center' }]} onPress={() => setOpen(true)}>
+        <Text style={{ textAlign: 'right', color: display ? '#111827' : '#9ca3af' }}>{display || 'اضغط للاختيار'}</Text>
+      </Pressable>
+      <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
+        <View style={s.pickerBackdrop}>
+          <View style={s.pickerSheet}>
+            <Text style={s.h2}>{label}</Text>
+            <ScrollView style={{ maxHeight: 420 }}>{typeof children === 'function' ? children(() => setOpen(false)) : children}</ScrollView>
+            <Btn title="تم" onPress={() => setOpen(false)} />
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+function TimeField({ label, value, onChange }: any) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(value || ''));
+  const hour24 = m ? Number(m[1]) : 16, minute = m ? Number(m[2]) : 0;
+  const set = (h: number, min: number) => onChange(`${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`);
+  const display = value ? `${hour24 % 12 || 12}:${String(minute).padStart(2, '0')} ${hour24 >= 12 ? 'مساءً' : 'صباحاً'}` : '';
+  return (
+    <PickerShell label={label} display={display}>
+      {() => (<>
+        <Text style={s.label}>الساعة</Text>
+        <View style={s.rowWrap}>{Array.from({ length: 24 }, (_, h) => (
+          <Pressable key={h} style={[s.chip, hour24 === h && s.chipActive]} onPress={() => set(h, minute)}>
+            <Text style={hour24 === h ? { color: '#fff' } : {}}>{h % 12 || 12} {h >= 12 ? 'م' : 'ص'}</Text>
+          </Pressable>))}</View>
+        <Text style={s.label}>الدقائق</Text>
+        <View style={s.rowWrap}>{[0, 15, 30, 45].map((min) => (
+          <Pressable key={min} style={[s.chip, minute === min && s.chipActive]} onPress={() => set(hour24, min)}>
+            <Text style={minute === min ? { color: '#fff' } : {}}>{String(min).padStart(2, '0')}</Text>
+          </Pressable>))}</View>
+      </>)}
+    </PickerShell>
+  );
+}
+function DateField({ label, value, onChange }: any) {
+  const base = new Date(); base.setHours(0, 0, 0, 0);
+  const days = Array.from({ length: 90 }, (_, i) => { const d = new Date(base); d.setDate(d.getDate() + i - 7); return d; });
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return (
+    <PickerShell label={label} display={value}>
+      {(close: any) => (<View style={s.rowWrap}>{days.map((d) => { const v = iso(d); return (
+        <Pressable key={v} style={[s.chip, value === v && s.chipActive]} onPress={() => { onChange(v); close(); }}>
+          <Text style={value === v ? { color: '#fff' } : {}}>{WEEKDAYS[(d.getDay() + 1) % 7]} {d.getDate()}/{d.getMonth() + 1}</Text>
+        </Pressable>); })}</View>)}
+    </PickerShell>
+  );
+}
+function DaysField({ label, value, onChange }: any) {
+  const selected = Array.isArray(value) ? value : String(value || '').split(/\s*[-،,]\s*/).filter(Boolean);
+  const toggle = (d: string) => onChange((selected.includes(d) ? selected.filter((x: string) => x !== d) : [...selected, d]).join(' - '));
+  return (
+    <View style={{ marginBottom: 10 }}>
+      <Text style={s.label}>{label}</Text>
+      <View style={s.rowWrap}>{WEEKDAYS.map((d) => (
+        <Pressable key={d} style={[s.chip, selected.includes(d) && s.chipActive]} onPress={() => toggle(d)}>
+          <Text style={selected.includes(d) ? { color: '#fff' } : {}}>{d}</Text>
+        </Pressable>))}</View>
+    </View>
+  );
+}
+
 function FormModal({ visible, title, initial, fields, onClose, onSave }: any) {
   const [v, setV] = useState<any>({});
   useEffect(() => { if (initial) setV(initial); }, [initial]);
@@ -992,7 +1071,13 @@ function FormModal({ visible, title, initial, fields, onClose, onSave }: any) {
       <SafeAreaView style={{ flex: 1, backgroundColor: '#fff', padding: 16 }}>
         <ScrollView>
           <Text style={s.h1}>{title}</Text>
-          {fields.map(([k, label, kb]: any) => (
+          {fields.map(([k, label, kb]: any) => kb === 'time' ? (
+            <TimeField key={k} label={label} value={v[k]} onChange={(t: string) => setV((p: any) => ({ ...p, [k]: t }))} />
+          ) : kb === 'date' ? (
+            <DateField key={k} label={label} value={v[k]} onChange={(t: string) => setV((p: any) => ({ ...p, [k]: t }))} />
+          ) : kb === 'days' ? (
+            <DaysField key={k} label={label} value={v[k]} onChange={(t: string) => setV((p: any) => ({ ...p, [k]: t }))} />
+          ) : (
             <Field key={k} label={label} value={String(v[k] ?? '')} keyboard={kb}
               onChange={(t: string) => setV((p: any) => ({ ...p, [k]: t }))} />
           ))}
@@ -1051,5 +1136,7 @@ const s = StyleSheet.create({
   studentBarcodeName: { fontWeight: 'bold', color: '#111827', fontSize: 17, marginTop: 10, textAlign: 'center' },
   studentBarcodeCode: { color: '#374151', fontSize: 15, fontFamily: 'monospace', marginTop: 2 },
   barcodeDlBtn: { backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: GREEN, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, marginTop: 4 },
+  pickerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  pickerSheet: { backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 16, maxHeight: '85%' },
   barcodeDlText: { color: DARK, fontWeight: 'bold', fontSize: 11 },
 });
