@@ -1,0 +1,30 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 20, cache: npm}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - run: npm ci
+      - run: npx expo prebuild --platform android --no-install
+      - working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+      - run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/khedr-academy.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: khedr-academy-apk, path: dist/khedr-academy.apk}
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Khedr Academy APK ${{ github.run_number }}
+          files: dist/khedr-academy.apk
